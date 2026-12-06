@@ -11,7 +11,13 @@ from scipy.spatial.transform import Rotation
 pytest.importorskip("ngsolve")
 
 from magpylib_material_response import UniformField, from_json, to_json
-from magpylib_material_response.fem import _solve, from_step, solve_fem, study_fem
+from magpylib_material_response.fem import (
+    _solve,
+    from_step,
+    solve_fem,
+    study_fem,
+    to_step,
+)
 
 B_EXT = 0.01
 
@@ -672,3 +678,88 @@ def test_from_step_keeps_its_solid_and_refuses(tmp_path):
     part.vertices = part.vertices * 2
     with pytest.warns(UserWarning, match="vertices changed"):
         assert exact_solid(part) is None
+
+
+# ── a model written to a STEP file (to_step) ───────────────────────────────
+
+
+def _read_step(path):
+    """The solids of a STEP file by name: volume in mm³, centre in mm."""
+    from netgen import occ  # noqa: PLC0415
+
+    return {
+        s.name: (s.mass, np.array([s.center.x, s.center.y, s.center.z]))
+        for s in occ.OCCGeometry(str(path)).shape.solids
+    }
+
+
+def test_to_step_writes_each_magnet_where_it_is(tmp_path):
+    """Every kind of magnet is one named body of its volume, where magpylib has
+    it, in millimetres; a STEP part keeps its exact solid, and a magnet on a
+    path is written at its end."""
+    pol = (0, 0, 1)
+    part = from_step(_cylinder_step(tmp_path), polarization=pol, position=(0, 0, 0.05))
+    moved = magpy.magnet.Cylinder(polarization=pol, dimension=(0.01, 0.005))
+    moved.rotate_from_angax(30, "x").move([(0, 0, 0.01), (0, 0, 0.02)], start="auto")
+    magnets = {
+        "cube": magpy.magnet.Cuboid(
+            polarization=pol, dimension=(0.01, 0.02, 0.03), position=(0.05, 0, 0)
+        ),
+        "Cylinder_1": moved,
+        "segment": magpy.magnet.CylinderSegment(
+            polarization=pol,
+            dimension=(0.002, 0.004, 0.003, 0, 90),
+            position=(0, 0.03, 0),
+        ),
+        "ball": magpy.magnet.Sphere(polarization=pol, diameter=0.008).rotate_from_angax(
+            40, "y"
+        ),
+        "tetra": magpy.magnet.Tetrahedron(
+            polarization=pol,
+            vertices=[(0, 0, 0), (0.01, 0, 0), (0, 0.01, 0), (0, 0, 0.01)],
+            position=(0, -0.04, 0),
+        ),
+        "mesh": magpy.magnet.TriangularMesh.from_ConvexHull(
+            polarization=pol, points=np.random.default_rng(0).random((20, 3)) * 0.01
+        ),
+        "part": part,
+    }
+    for label, magnet in magnets.items():
+        if label != "Cylinder_1":
+            magnet.style.label = label
+    model = magpy.Collection(
+        *list(magnets.values())[:3], magpy.Collection(*list(magnets.values())[3:])
+    )
+    with pytest.warns(UserWarning, match="1 of the magnets have paths"):
+        written = to_step(model, tmp_path / "model.step")
+    solids = _read_step(written)
+    assert sorted(solids) == sorted(magnets)
+    # magpylib's centroid of a triangle mesh is its vertices' mean, not its volume's
+    T = magnets["mesh"].vertices[magnets["mesh"].faces]
+    tets = np.einsum("ij,ij->i", T[:, 0], np.cross(T[:, 1], T[:, 2]))
+    centre_of = {
+        "mesh": tets @ T.sum(axis=1) / 4 / tets.sum() * 1e3,
+        "part": np.array([0, 0, 50.0]),
+    }
+    volume_of = {"part": np.pi * 25 * 8}  # the STEP cylinder, not its triangles
+    for label, magnet in magnets.items():
+        volume, centre = solids[label]
+        expected = centre_of.get(label, np.ravel(magnet.centroid)[-3:] * 1e3)
+        np.testing.assert_allclose(
+            volume, volume_of.get(label, magnet.volume * 1e9), rtol=1e-9
+        )
+        np.testing.assert_allclose(centre, expected, atol=1e-6)
+
+
+def test_to_step_skips_what_has_no_volume_and_refuses_nothing_to_write(tmp_path):
+    cube = magpy.magnet.Cuboid(polarization=(0, 0, 1), dimension=(0.01, 0.01, 0.01))
+    loop = magpy.current.Circle(current=1, diameter=0.02)
+    dipole = magpy.misc.Dipole(moment=(0, 0, 1))
+    with pytest.warns(UserWarning, match="skipped Circle, Dipole, UniformField"):
+        to_step([cube, loop, dipole, UniformField(B=(0, 0, 0.01))], tmp_path / "a.stp")
+    assert list(_read_step(tmp_path / "a.stp")) == ["Cuboid_1"]
+    with (
+        pytest.warns(UserWarning, match="skipped Circle"),
+        pytest.raises(ValueError, match="No magnet with a volume"),
+    ):
+        to_step(magpy.Collection(loop), tmp_path / "b.step")

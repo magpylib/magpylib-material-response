@@ -58,6 +58,21 @@ one solid; `to_json` and copies keep it. For face charge, which solves the
 triangles, a CAD tool's own STL with `widen_curves=True` costs fewer unknowns
 ([Face charge](face_charge.md)).
 
+The other way, `to_step` writes a model's magnets to one STEP file, a named body
+each, in millimetres, to check a design in a CAD or finite-element tool with
+what Magpylib does not model around it:
+
+```python
+from magpylib_material_response.fem import to_step
+
+to_step(model, "magnets.step")
+```
+
+Cuboids, cylinders, cylinder segments, spheres and `from_step` parts are exact
+solids; tetrahedra and triangle meshes keep their flat faces. Currents and other
+objects with no volume are skipped with a warning, and a magnet on a path is
+written at its last position.
+
 ## Settings
 
 | Argument      | Default                     | What it does                                                              |

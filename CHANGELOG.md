@@ -8,6 +8,15 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- `fem.to_step` writes a model's magnets to a STEP file, one named body each, in
+  millimetres, to take a design on to a CAD or finite-element tool: cuboids,
+  cylinders, cylinder segments, spheres and `from_step` parts as exact solids,
+  tetrahedra and triangle meshes with their flat faces
+  ([#230](https://github.com/magpylib/magpylib-material-response/issues/230),
+  [magpylib#965](https://github.com/magpylib/magpylib/issues/965))
+
 ## [0.16.0] - 2026-11-27
 
 ### Changed

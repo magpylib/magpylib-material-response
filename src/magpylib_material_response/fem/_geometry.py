@@ -1,4 +1,5 @@
-"""The magnets of a magpylib model as OpenCASCADE solids for netgen.
+"""The magnets of a magpylib model as OpenCASCADE solids for netgen, and
+written to a STEP file.
 
 Solids are built in scaled coordinates, ``(x - center) / length``, so that the
 mesher works on numbers near one whatever the model's size.
@@ -6,8 +7,10 @@ mesher works on numbers near one whatever the model's size.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from itertools import pairwise
+from pathlib import Path
 
 import magpylib as magpy
 import numpy as np
@@ -18,6 +21,7 @@ from magpylib_material_response._saturation import BHCurve, curve_of
 from magpylib_material_response.cells import (
     _cell_susceptibilities,
     _has_path,
+    _outside_this_package,
     get_susceptibilities,
     warn_if_solved,
 )
@@ -390,6 +394,93 @@ def solid(src, center, length):
     shape = shape.Move(occ.Vec(*offset))
     _mark_sharp(shape)
     return shape
+
+
+def to_step(sources, path):
+    """Write the magnets of a model to a STEP file, one solid each, in
+    millimetres: to take a design on to a CAD or finite-element tool.
+
+    Cuboid, Cylinder, CylinderSegment and Sphere magnets are written as exact
+    solids, and so is a part read by :func:`from_step`; a Tetrahedron or a
+    TriangularMesh as the solid its triangles close, with flat faces. Each body
+    is named by its ``style.label``, else by its class and number. Objects with
+    no volume (currents, dipoles, flat triangles, sensors, an applied field)
+    are skipped, with one warning naming them; an object moved along a path is
+    written at its last position, with a warning. Magnetization is not written.
+
+    Parameters
+    ----------
+    sources : magpylib object, Collection, or list of them
+        What to write. The magnets of a Collection are found at any depth.
+    path : str or path-like
+        The file to write, ``.step`` or ``.stp``; an existing one is replaced.
+
+    Returns
+    -------
+    pathlib.Path
+        The file written.
+
+    Raises
+    ------
+    ValueError
+        If no magnet with a volume is among `sources`.
+
+    Examples
+    --------
+    >>> import magpylib as magpy
+    >>> from magpylib_material_response.fem import to_step  # doctest: +SKIP
+    >>> cube = magpy.magnet.Cuboid(polarization=(0, 0, 1), dimension=(0.01, 0.01, 0.01))
+    >>> to_step(cube, "magnets.step")  # doctest: +SKIP
+    PosixPath('magnets.step')
+    """
+    items = sources if isinstance(sources, list | tuple) else [sources]
+    objects = [
+        src
+        for item in items
+        for src in (item.sources_all if hasattr(item, "sources_all") else [item])
+    ]
+    magnets = [src for src in objects if isinstance(src, SOLIDS)]
+    skipped = sorted({type(src).__name__ for src in objects if src not in magnets})
+    if skipped:
+        warnings.warn(
+            f"to_step writes magnets with a volume; skipped {', '.join(skipped)}.",
+            stacklevel=_outside_this_package(),
+        )
+    if not magnets:
+        msg = (
+            "No magnet with a volume to write: to_step writes Cuboid, Cylinder, "
+            "CylinderSegment, Sphere, Tetrahedron and TriangularMesh magnets."
+        )
+        raise ValueError(msg)
+    moved = [src for src in magnets if _has_path(src)]
+    if moved:
+        warnings.warn(
+            f"{len(moved)} of the magnets have paths: each is written at the "
+            "last position of its path.",
+            stacklevel=_outside_this_package(),
+        )
+    shapes, counts = [], {}
+    for magnet in magnets:
+        kind = type(magnet).__name__
+        counts[kind] = counts.get(kind, 0) + 1
+        posed = _at_path_end(magnet) if _has_path(magnet) else magnet
+        shape = solid(posed, np.zeros(3), 1e-3)  # in mm, as STEP files are read
+        shape.name = magnet.style.label or f"{kind}_{counts[kind]}"
+        shapes.append(shape)
+    path = Path(path)
+    occ.Compound(shapes).WriteStep(str(path))
+    return path
+
+
+def _at_path_end(src):
+    """A copy of `src` with its shape and pose at the last index of its path."""
+    shaped = [
+        name
+        for name in src._path_properties
+        if name not in {"polarization", "magnetization"}
+    ]
+    ends = {name: value[-1] for name, value in src._sync_path_lengths(shaped).items()}
+    return src.copy(**ends)
 
 
 def _mark_sharp(shape):

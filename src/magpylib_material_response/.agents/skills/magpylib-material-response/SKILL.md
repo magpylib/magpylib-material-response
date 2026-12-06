@@ -166,7 +166,10 @@ J = [c.polarization for c in solved.sources_all if hasattr(c, "polarization")]
   magnet, and pass `observers=` to refine the mesh where you read. Its result
   cannot be pickled or saved. A CAD part from a STEP file:
   `fem.from_step("part.step", polarization=(0, 0, 0))` (millimetres to metres)
-  is a `TriangularMesh` whose exact solid `solve_fem` meshes.
+  is a `TriangularMesh` whose exact solid `solve_fem` meshes. The other way,
+  `fem.to_step(model, "magnets.step")` writes the magnets to a STEP file, one
+  named body each, in millimetres, for a CAD or FE tool; objects with no volume
+  are skipped with a warning.
 
 ## Many solves, read at the same points
 

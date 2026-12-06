@@ -928,7 +928,8 @@ def _pair_block(
         K = np.array(table.shape[:3])
         if rot_mat is not None:
             table = np.einsum("ma,...ab,kb->...mk", rot_mat, table, rot_mat)
-        table = table.reshape(-1, 3, 3)
+        # np.reshape, not table.reshape, which pylint 4.1.5 flags (E1121)
+        table = np.reshape(table, (-1, 3, 3))
 
     def _dense_chunk(sl):
         if grid_pair is not None:
