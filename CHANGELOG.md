@@ -15,7 +15,16 @@ and this project adheres to
   cylinders, cylinder segments, spheres and `from_step` parts as exact solids,
   tetrahedra and triangle meshes with their flat faces
   ([#230](https://github.com/magpylib/magpylib-material-response/issues/230),
+  [#231](https://github.com/magpylib/magpylib-material-response/pull/231),
   [magpylib#965](https://github.com/magpylib/magpylib/issues/965))
+
+### Fixed
+
+- The shipped Agent Skill, checked claim by claim against the package: it gives
+  face charge's default level, warns that a collection's `susceptibility`
+  reaches its drive magnets and that a solve leaves the model it is given
+  unsolved, and covers forces and STEP files; a stale note on magpylib-studio is
+  gone ([#231](https://github.com/magpylib/magpylib-material-response/pull/231))
 
 ## [0.16.0] - 2026-11-27
 
