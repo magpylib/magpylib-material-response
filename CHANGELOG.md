@@ -24,7 +24,9 @@ and this project adheres to
   face charge's default level, warns that a collection's `susceptibility`
   reaches its drive magnets and that a solve leaves the model it is given
   unsolved, and covers forces and STEP files; a stale note on magpylib-studio is
-  gone ([#231](https://github.com/magpylib/magpylib-material-response/pull/231))
+  gone. The guide's forces section counts every other magnet, coil and
+  `UniformField` among the sources, not only the parts
+  ([#231](https://github.com/magpylib/magpylib-material-response/pull/231))
 - `solve_fem` refuses an open `TriangularMesh`, by name, where netgen stopped
   with "Meshing failed!" and could crash Python on exit; a mesh closed in space
   whose triangles share no vertices still solves

@@ -197,7 +197,8 @@ J = [c.polarization for c in solved.sources_all if hasattr(c, "polarization")]
   field of the whole model, drives included, so do not add the model's magnets
   or coils to it. It has no `sources_all`, and cannot be pickled or saved. It
   refuses overlapping parts, a current through a part or through the hole of a
-  ring magnet, an open current path and a `TriangleSheet`.
+  ring magnet, an open current path, an open `TriangularMesh` and a
+  `TriangleSheet`.
 
 ## Many solves, read at the same points
 
@@ -262,8 +263,11 @@ check.
 `magpy.getFT(sources, targets, meshing=n)` gives the force and the torque on
 each target from the sources:
 
-- **The sources** are what the solve made of the parts, their sheets or cells,
-  not the whole solved model: Magpylib would add the target's force on itself.
+- **The sources** are everything that acts on the target: the parts' sheets or
+  cells, and every other magnet, coil and `UniformField`. The solved model holds
+  them all, and the target too, whose force on itself is not zero once cut into
+  cells: subtract it. `mesh_all` cuts the target too: then subtract its cells,
+  not the magnet.
 - **The target** is what the solve left as it was: a magnet without a
   `susceptibility`, or a current. A `ChargeSheet` cannot be a target.
 - **`meshing`** cuts the target into that many cells: double it until the force
@@ -271,11 +275,16 @@ each target from the sources:
 
 ```python
 solved = solve_face_charge(model)
-force, torque = magpy.getFT(sheets_of(solved), magnet, meshing=2000)
+force, torque = np.subtract(
+    magpy.getFT(solved, magnet, meshing=2000),
+    magpy.getFT(magnet, magnet, meshing=2000),  # its force on itself
+)
 ```
 
-The torque is about the target's centroid, or `pivot=`. A `FemSolution` holds
-the target's own field too: subtract it.
+With the sheets alone, the torque here would be -3.4 mN m instead of +0.6: the
+`UniformField` turns the magnet. The torque is about the target's centroid, or
+`pivot=`. A `FemSolution` holds the target's field too: subtract it the same
+way.
 
 ## STEP files
 
@@ -286,9 +295,9 @@ Both need the `fem` extra.
   `solve_fem` meshes.
 - `fem.to_step(model, "magnets.step")` writes the magnets to one STEP file, in
   millimetres, for a CAD or FE tool: one body each, named by its `style.label`,
-  else `Cuboid_1` and so on. Geometry only, no magnetization. It skips objects
-  with no volume and writes a magnet on a path at its last position, each with a
-  warning.
+  numbered if it repeats, else `Cuboid_1` and so on. Geometry only, no
+  magnetization. It skips objects with no volume, with a warning, writes a
+  magnet on a path at the path's end, and refuses an open `TriangularMesh`.
 
 ## Gotchas
 
