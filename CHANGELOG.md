@@ -8,6 +8,30 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- `fem.to_step` writes a model's magnets to a STEP file, one named body each, in
+  millimetres, to take a design on to a CAD or finite-element tool: cuboids,
+  cylinders, cylinder segments, spheres and `from_step` parts as exact solids,
+  tetrahedra and triangle meshes with their flat faces
+  ([#230](https://github.com/magpylib/magpylib-material-response/issues/230),
+  [#231](https://github.com/magpylib/magpylib-material-response/pull/231),
+  [magpylib#965](https://github.com/magpylib/magpylib/issues/965))
+
+### Fixed
+
+- The shipped Agent Skill, checked claim by claim against the package: it gives
+  face charge's default level, warns that a collection's `susceptibility`
+  reaches its drive magnets and that a solve leaves the model it is given
+  unsolved, and covers forces and STEP files; a stale note on magpylib-studio is
+  gone. The guide's forces section counts every other magnet, coil and
+  `UniformField` among the sources, not only the parts
+  ([#231](https://github.com/magpylib/magpylib-material-response/pull/231))
+- `solve_fem` refuses an open `TriangularMesh`, by name, where netgen stopped
+  with "Meshing failed!" and could crash Python on exit; a mesh closed in space
+  whose triangles share no vertices still solves
+  ([#231](https://github.com/magpylib/magpylib-material-response/pull/231))
+
 ## [0.16.0] - 2026-11-27
 
 ### Changed
