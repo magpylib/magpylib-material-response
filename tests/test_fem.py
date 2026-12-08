@@ -381,6 +381,19 @@ def _sheet():
     return magpy.Collection(_cube(), sheet)
 
 
+def _lid_off():
+    """A tetrahedron's mesh without its fourth triangle: open."""
+    mesh = magpy.magnet.TriangularMesh(
+        polarization=(0, 0, 0),
+        vertices=[(0, 0, 0), (2, 0, 0), (0, 2, 0), (0, 0, 2)],
+        faces=[(0, 2, 1), (0, 1, 3), (0, 3, 2)],
+        check_open="ignore",
+        reorient_faces=False,
+    )
+    mesh.susceptibility = 10
+    return mesh
+
+
 def _linked_ring():
     """A loop through a soft ring's hole: its field circulates in the ring and
     has no potential there."""
@@ -534,6 +547,12 @@ def test_a_far_coil_acts_as_a_uniform_field():
         (_wired_tetrahedron, {}, ValueError, "runs through a magnet"),
         (_open_wire, {}, ValueError, "Open current paths"),
         (_sheet, {}, TypeError, "TriangleSheet"),
+        (
+            lambda: magpy.Collection(_lid_off(), UniformField(B=(0, 0, 0.01))),
+            {},
+            ValueError,
+            "is open",
+        ),
         (_linked_ring, {}, ValueError, "links a magnet"),
         (_lead_beside_a_coil, {}, ValueError, "1 A"),
         (_closed_core, {}, ValueError, "links a magnet"),
@@ -570,6 +589,7 @@ def test_a_far_coil_acts_as_a_uniform_field():
         "current-through-a-tetrahedron",
         "open-current",
         "sheet-current",
+        "open-mesh",
         "current-through-a-ring",
         "lead-beside-a-strong-coil",
         "coil-round-a-closed-core",
@@ -730,7 +750,7 @@ def test_to_step_writes_each_magnet_where_it_is(tmp_path):
     model = magpy.Collection(
         *list(magnets.values())[:3], magpy.Collection(*list(magnets.values())[3:])
     )
-    with pytest.warns(UserWarning, match="1 of the magnets have paths"):
+    with pytest.warns(UserWarning, match="1 of the magnets move"):
         written = to_step(model, tmp_path / "model.step")
     solids = _read_step(written)
     assert sorted(solids) == sorted(magnets)
@@ -751,15 +771,45 @@ def test_to_step_writes_each_magnet_where_it_is(tmp_path):
         np.testing.assert_allclose(centre, expected, atol=1e-6)
 
 
-def test_to_step_skips_what_has_no_volume_and_refuses_nothing_to_write(tmp_path):
+def test_to_step_names_skips_and_refuses(tmp_path):
+    """A repeated label is numbered, a closed mesh whose triangles share no
+    vertex is written, and a path that changes the polarization only does not
+    warn. Nothing to write, an open mesh and a missing folder raise, where
+    netgen alone would write no file or a file without the body."""
     cube = magpy.magnet.Cuboid(polarization=(0, 0, 1), dimension=(0.01, 0.01, 0.01))
     loop = magpy.current.Circle(current=1, diameter=0.02)
     dipole = magpy.misc.Dipole(moment=(0, 0, 1))
     with pytest.warns(UserWarning, match="skipped Circle, Dipole, UniformField"):
         to_step([cube, loop, dipole, UniformField(B=(0, 0, 0.01))], tmp_path / "a.stp")
     assert list(_read_step(tmp_path / "a.stp")) == ["Cuboid_1"]
+
+    poles = [cube.copy(position=(x, 0, 0)) for x in (0.02, 0.04, 0.06)]
+    for pole, label in zip(poles, "PPQ", strict=True):
+        pole.style.label = label
+    poles[2].polarization = [(0, 0, 1), (0, 0, 2)]
+    hull = magpy.magnet.TriangularMesh.from_ConvexHull(
+        polarization=(0, 0, 1),
+        points=np.array(np.meshgrid(*[[0, 0.01]] * 3)).reshape(3, -1).T,
+    )
+    corners = hull.vertices[hull.faces].reshape(-1, 3)
+    unshared = magpy.magnet.TriangularMesh(
+        polarization=(0, 0, 1),
+        vertices=corners,
+        faces=np.arange(len(corners)).reshape(-1, 3),
+        check_open="ignore",
+        check_disconnected="ignore",
+        reorient_faces=False,
+    )
+    solids = _read_step(to_step([*poles, unshared], tmp_path / "b.step"))
+    assert sorted(solids) == ["P_1", "P_2", "Q", "TriangularMesh_1"]
+    np.testing.assert_allclose(solids["TriangularMesh_1"][0], 1000, rtol=1e-9)
+
     with (
         pytest.warns(UserWarning, match="skipped Circle"),
         pytest.raises(ValueError, match="No magnet with a volume"),
     ):
-        to_step(magpy.Collection(loop), tmp_path / "b.step")
+        to_step(magpy.Collection(loop), tmp_path / "c.step")
+    with pytest.raises(ValueError, match="is open"):
+        to_step([cube, _lid_off()], tmp_path / "d.step")
+    with pytest.raises(FileNotFoundError):
+        to_step(cube, tmp_path / "no folder" / "e.step")

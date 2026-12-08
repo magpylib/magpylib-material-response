@@ -8,6 +8,7 @@ mesher works on numbers near one whatever the model's size.
 from __future__ import annotations
 
 import warnings
+from collections import Counter
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -16,6 +17,7 @@ import magpylib as magpy
 import numpy as np
 from magpylib._src.obj_classes.class_BaseExcitations import BaseCurrent, BaseMagnet
 from netgen import occ
+from scipy.spatial.transform import Rotation
 
 from magpylib_material_response._saturation import BHCurve, curve_of
 from magpylib_material_response.cells import (
@@ -365,6 +367,14 @@ def solid(src, center, length):
             if isinstance(src, magpy.magnet.Tetrahedron)
             else np.asarray(src.faces)
         )
+        if isinstance(src, magpy.magnet.TriangularMesh) and _open_edges(
+            vertices, faces
+        ):
+            msg = (
+                f"{src.style.label or 'A TriangularMesh'} is open, with edges that "
+                "border one triangle only: it closes no solid to mesh or write."
+            )
+            raise ValueError(msg)
         triangles = [
             occ.Face(
                 occ.Wire(
@@ -403,10 +413,11 @@ def to_step(sources, path):
     Cuboid, Cylinder, CylinderSegment and Sphere magnets are written as exact
     solids, and so is a part read by :func:`from_step`; a Tetrahedron or a
     TriangularMesh as the solid its triangles close, with flat faces. Each body
-    is named by its ``style.label``, else by its class and number. Objects with
-    no volume (currents, dipoles, flat triangles, sensors, an applied field)
-    are skipped, with one warning naming them; an object moved along a path is
-    written at its last position, with a warning. Magnetization is not written.
+    is named by its ``style.label``, numbered if the label repeats, else by its
+    class and number. Objects with no volume (currents, dipoles, flat
+    triangles, an applied field) are skipped, with one warning naming them; a
+    magnet on a path is written at the path's end, with a warning if it moves
+    or changes shape along it. Magnetization is not written.
 
     Parameters
     ----------
@@ -423,7 +434,10 @@ def to_step(sources, path):
     Raises
     ------
     ValueError
-        If no magnet with a volume is among `sources`.
+        If no magnet with a volume is among `sources`, or a TriangularMesh is
+        open.
+    OSError
+        If the file cannot be written, as when its folder does not exist.
 
     Examples
     --------
@@ -452,35 +466,61 @@ def to_step(sources, path):
             "CylinderSegment, Sphere, Tetrahedron and TriangularMesh magnets."
         )
         raise ValueError(msg)
-    moved = [src for src in magnets if _has_path(src)]
+    posed = [_at_path_end(src) for src in magnets]
+    moved = sum(changes for _, changes in posed)
     if moved:
         warnings.warn(
-            f"{len(moved)} of the magnets have paths: each is written at the "
-            "last position of its path.",
+            f"{moved} of the magnets move or change shape along their paths: each "
+            "is written at its path's end.",
             stacklevel=_outside_this_package(),
         )
-    shapes, counts = [], {}
-    for magnet in magnets:
-        kind = type(magnet).__name__
-        counts[kind] = counts.get(kind, 0) + 1
-        posed = _at_path_end(magnet) if _has_path(magnet) else magnet
-        shape = solid(posed, np.zeros(3), 1e-3)  # in mm, as STEP files are read
-        shape.name = magnet.style.label or f"{kind}_{counts[kind]}"
+    labels = Counter(src.style.label for src in magnets if src.style.label)
+    seen, shapes = Counter(), []
+    for magnet, (at_end, _) in zip(magnets, posed, strict=True):
+        name = magnet.style.label or type(magnet).__name__
+        seen[name] += 1
+        shape = solid(at_end, np.zeros(3), 1e-3)  # in mm, as STEP files are read
+        unique = magnet.style.label and labels[name] == 1
+        shape.name = name if unique else f"{name}_{seen[name]}"
         shapes.append(shape)
-    path = Path(path)
+    path = Path(path).expanduser()
+    path.write_bytes(b"")  # raises here if the folder is missing or read-only
     occ.Compound(shapes).WriteStep(str(path))
+    if path.stat().st_size == 0:  # netgen reports no failure of its own
+        msg = f"netgen wrote nothing to {path}."
+        raise OSError(msg)
     return path
 
 
 def _at_path_end(src):
-    """A copy of `src` with its shape and pose at the last index of its path."""
+    """`src` with its shape and pose at the last index of its path, a copy if
+    it has a path, and whether they change along it."""
+    if not _has_path(src):
+        return src, False
     shaped = [
         name
         for name in src._path_properties
         if name not in {"polarization", "magnetization"}
     ]
-    ends = {name: value[-1] for name, value in src._sync_path_lengths(shaped).items()}
-    return src.copy(**ends)
+    values = src._sync_path_lengths(shaped)
+    rows = (
+        v.as_quat() if isinstance(v, Rotation) else np.asarray(v)
+        for v in values.values()
+    )
+    changes = any(np.any(r != r[-1]) for r in rows)
+    return src.copy(**{name: value[-1] for name, value in values.items()}), changes
+
+
+def _open_edges(vertices, faces):
+    """How many edges border one triangle only, once vertices that coincide are
+    merged: none if the triangles close a solid."""
+    vertices = np.asarray(vertices, dtype=float)
+    step = 1e-9 * (np.ptp(vertices, axis=0).max() or 1.0)
+    _, ids = np.unique(np.round(vertices / step), axis=0, return_inverse=True)
+    corners = ids.ravel()[np.asarray(faces)]
+    edges = np.sort(corners[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    return int(np.sum(counts == 1))
 
 
 def _mark_sharp(shape):

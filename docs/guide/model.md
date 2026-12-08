@@ -106,7 +106,7 @@ print(f"B at the centre of the coil, with iron : {magpy.getB(solved, centre)[2] 
 - **Overlapping parts**, in `solve_fem`. The other solvers don't check, so keep
   magnets apart. Parts may touch: face charge couples touching faces exactly.
 - **In `solve_fem`:** a current through a part or through the hole of a ring
-  magnet, an open current path, and a `TriangleSheet`.
+  magnet, an open current path, an open `TriangularMesh`, and a `TriangleSheet`.
 
 ## What comes back
 
