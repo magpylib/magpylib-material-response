@@ -113,9 +113,10 @@ shared surface counts as inside both sides, with no warning.
 `magpy.getFT(sources, targets, meshing=n)` gives the force and the torque on
 each target from the sources. On a solved model:
 
-- **The source** is what the solve made of the parts: the plate's sheet, or the
-  plate's cells. Not the whole solved model: Magpylib would add the force of the
-  target's own field on itself.
+- **The sources** are what acts on the target: what the solve made of the parts,
+  here the plate's sheet or the plate's cells, and any other magnet, coil or
+  `UniformField`. Not the whole solved model as it is: Magpylib would add the
+  force of the target's own field on itself.
 - **The target** is what the solve left as it was: a magnet without a
   susceptibility, or a current. A `ChargeSheet` cannot be a target. Here the
   force on the plate is the opposite of the force on the magnet.

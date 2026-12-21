@@ -1,4 +1,5 @@
-"""The magnets of a magpylib model as OpenCASCADE solids for netgen.
+"""The magnets of a magpylib model as OpenCASCADE solids for netgen, and
+written to a STEP file.
 
 Solids are built in scaled coordinates, ``(x - center) / length``, so that the
 mesher works on numbers near one whatever the model's size.
@@ -6,18 +7,23 @@ mesher works on numbers near one whatever the model's size.
 
 from __future__ import annotations
 
+import warnings
+from collections import Counter
 from dataclasses import dataclass
 from itertools import pairwise
+from pathlib import Path
 
 import magpylib as magpy
 import numpy as np
 from magpylib._src.obj_classes.class_BaseExcitations import BaseCurrent, BaseMagnet
 from netgen import occ
+from scipy.spatial.transform import Rotation
 
 from magpylib_material_response._saturation import BHCurve, curve_of
 from magpylib_material_response.cells import (
     _cell_susceptibilities,
     _has_path,
+    _outside_this_package,
     get_susceptibilities,
     warn_if_solved,
 )
@@ -361,6 +367,14 @@ def solid(src, center, length):
             if isinstance(src, magpy.magnet.Tetrahedron)
             else np.asarray(src.faces)
         )
+        if isinstance(src, magpy.magnet.TriangularMesh) and _open_edges(
+            vertices, faces
+        ):
+            msg = (
+                f"{src.style.label or 'A TriangularMesh'} is open, with edges that "
+                "border one triangle only: it closes no solid to mesh or write."
+            )
+            raise ValueError(msg)
         triangles = [
             occ.Face(
                 occ.Wire(
@@ -390,6 +404,123 @@ def solid(src, center, length):
     shape = shape.Move(occ.Vec(*offset))
     _mark_sharp(shape)
     return shape
+
+
+def to_step(sources, path):
+    """Write the magnets of a model to a STEP file, one solid each, in
+    millimetres: to take a design on to a CAD or finite-element tool.
+
+    Cuboid, Cylinder, CylinderSegment and Sphere magnets are written as exact
+    solids, and so is a part read by :func:`from_step`; a Tetrahedron or a
+    TriangularMesh as the solid its triangles close, with flat faces. Each body
+    is named by its ``style.label``, numbered if the label repeats, else by its
+    class and number. Objects with no volume (currents, dipoles, flat
+    triangles, an applied field) are skipped, with one warning naming them; a
+    magnet on a path is written at the path's end, with a warning if it moves
+    or changes shape along it. Magnetization is not written.
+
+    Parameters
+    ----------
+    sources : magpylib object, Collection, or list of them
+        What to write. The magnets of a Collection are found at any depth.
+    path : str or path-like
+        The file to write, ``.step`` or ``.stp``; an existing one is replaced.
+
+    Returns
+    -------
+    pathlib.Path
+        The file written.
+
+    Raises
+    ------
+    ValueError
+        If no magnet with a volume is among `sources`, or a TriangularMesh is
+        open.
+    OSError
+        If the file cannot be written, as when its folder does not exist.
+
+    Examples
+    --------
+    >>> import magpylib as magpy
+    >>> from magpylib_material_response.fem import to_step  # doctest: +SKIP
+    >>> cube = magpy.magnet.Cuboid(polarization=(0, 0, 1), dimension=(0.01, 0.01, 0.01))
+    >>> to_step(cube, "magnets.step")  # doctest: +SKIP
+    PosixPath('magnets.step')
+    """
+    items = sources if isinstance(sources, list | tuple) else [sources]
+    objects = [
+        src
+        for item in items
+        for src in (item.sources_all if hasattr(item, "sources_all") else [item])
+    ]
+    magnets = [src for src in objects if isinstance(src, SOLIDS)]
+    skipped = sorted({type(src).__name__ for src in objects if src not in magnets})
+    if skipped:
+        warnings.warn(
+            f"to_step writes magnets with a volume; skipped {', '.join(skipped)}.",
+            stacklevel=_outside_this_package(),
+        )
+    if not magnets:
+        msg = (
+            "No magnet with a volume to write: to_step writes Cuboid, Cylinder, "
+            "CylinderSegment, Sphere, Tetrahedron and TriangularMesh magnets."
+        )
+        raise ValueError(msg)
+    posed = [_at_path_end(src) for src in magnets]
+    moved = sum(changes for _, changes in posed)
+    if moved:
+        warnings.warn(
+            f"{moved} of the magnets move or change shape along their paths: each "
+            "is written at its path's end.",
+            stacklevel=_outside_this_package(),
+        )
+    labels = Counter(src.style.label for src in magnets if src.style.label)
+    seen, shapes = Counter(), []
+    for magnet, (at_end, _) in zip(magnets, posed, strict=True):
+        name = magnet.style.label or type(magnet).__name__
+        seen[name] += 1
+        shape = solid(at_end, np.zeros(3), 1e-3)  # in mm, as STEP files are read
+        unique = magnet.style.label and labels[name] == 1
+        shape.name = name if unique else f"{name}_{seen[name]}"
+        shapes.append(shape)
+    path = Path(path).expanduser()
+    path.write_bytes(b"")  # raises here if the folder is missing or read-only
+    occ.Compound(shapes).WriteStep(str(path))
+    if path.stat().st_size == 0:  # netgen reports no failure of its own
+        msg = f"netgen wrote nothing to {path}."
+        raise OSError(msg)
+    return path
+
+
+def _at_path_end(src):
+    """`src` with its shape and pose at the last index of its path, a copy if
+    it has a path, and whether they change along it."""
+    if not _has_path(src):
+        return src, False
+    shaped = [
+        name
+        for name in src._path_properties
+        if name not in {"polarization", "magnetization"}
+    ]
+    values = src._sync_path_lengths(shaped)
+    rows = (
+        v.as_quat() if isinstance(v, Rotation) else np.asarray(v)
+        for v in values.values()
+    )
+    changes = any(np.any(r != r[-1]) for r in rows)
+    return src.copy(**{name: value[-1] for name, value in values.items()}), changes
+
+
+def _open_edges(vertices, faces):
+    """How many edges border one triangle only, once vertices that coincide are
+    merged: none if the triangles close a solid."""
+    vertices = np.asarray(vertices, dtype=float)
+    step = 1e-9 * (np.ptp(vertices, axis=0).max() or 1.0)
+    _, ids = np.unique(np.round(vertices / step), axis=0, return_inverse=True)
+    corners = ids.ravel()[np.asarray(faces)]
+    edges = np.sort(corners[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    return int(np.sum(counts == 1))
 
 
 def _mark_sharp(shape):

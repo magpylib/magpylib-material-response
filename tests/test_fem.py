@@ -11,7 +11,13 @@ from scipy.spatial.transform import Rotation
 pytest.importorskip("ngsolve")
 
 from magpylib_material_response import UniformField, from_json, to_json
-from magpylib_material_response.fem import _solve, from_step, solve_fem, study_fem
+from magpylib_material_response.fem import (
+    _solve,
+    from_step,
+    solve_fem,
+    study_fem,
+    to_step,
+)
 
 B_EXT = 0.01
 
@@ -375,6 +381,19 @@ def _sheet():
     return magpy.Collection(_cube(), sheet)
 
 
+def _lid_off():
+    """A tetrahedron's mesh without its fourth triangle: open."""
+    mesh = magpy.magnet.TriangularMesh(
+        polarization=(0, 0, 0),
+        vertices=[(0, 0, 0), (2, 0, 0), (0, 2, 0), (0, 0, 2)],
+        faces=[(0, 2, 1), (0, 1, 3), (0, 3, 2)],
+        check_open="ignore",
+        reorient_faces=False,
+    )
+    mesh.susceptibility = 10
+    return mesh
+
+
 def _linked_ring():
     """A loop through a soft ring's hole: its field circulates in the ring and
     has no potential there."""
@@ -528,6 +547,12 @@ def test_a_far_coil_acts_as_a_uniform_field():
         (_wired_tetrahedron, {}, ValueError, "runs through a magnet"),
         (_open_wire, {}, ValueError, "Open current paths"),
         (_sheet, {}, TypeError, "TriangleSheet"),
+        (
+            lambda: magpy.Collection(_lid_off(), UniformField(B=(0, 0, 0.01))),
+            {},
+            ValueError,
+            "is open",
+        ),
         (_linked_ring, {}, ValueError, "links a magnet"),
         (_lead_beside_a_coil, {}, ValueError, "1 A"),
         (_closed_core, {}, ValueError, "links a magnet"),
@@ -564,6 +589,7 @@ def test_a_far_coil_acts_as_a_uniform_field():
         "current-through-a-tetrahedron",
         "open-current",
         "sheet-current",
+        "open-mesh",
         "current-through-a-ring",
         "lead-beside-a-strong-coil",
         "coil-round-a-closed-core",
@@ -672,3 +698,118 @@ def test_from_step_keeps_its_solid_and_refuses(tmp_path):
     part.vertices = part.vertices * 2
     with pytest.warns(UserWarning, match="vertices changed"):
         assert exact_solid(part) is None
+
+
+# ── a model written to a STEP file (to_step) ───────────────────────────────
+
+
+def _read_step(path):
+    """The solids of a STEP file by name: volume in mm³, centre in mm."""
+    from netgen import occ  # noqa: PLC0415
+
+    return {
+        s.name: (s.mass, np.array([s.center.x, s.center.y, s.center.z]))
+        for s in occ.OCCGeometry(str(path)).shape.solids
+    }
+
+
+def test_to_step_writes_each_magnet_where_it_is(tmp_path):
+    """Every kind of magnet is one named body of its volume, where magpylib has
+    it, in millimetres; a STEP part keeps its exact solid, and a magnet on a
+    path is written at its end."""
+    pol = (0, 0, 1)
+    part = from_step(_cylinder_step(tmp_path), polarization=pol, position=(0, 0, 0.05))
+    moved = magpy.magnet.Cylinder(polarization=pol, dimension=(0.01, 0.005))
+    moved.rotate_from_angax(30, "x").move([(0, 0, 0.01), (0, 0, 0.02)], start="auto")
+    magnets = {
+        "cube": magpy.magnet.Cuboid(
+            polarization=pol, dimension=(0.01, 0.02, 0.03), position=(0.05, 0, 0)
+        ),
+        "Cylinder_1": moved,
+        "segment": magpy.magnet.CylinderSegment(
+            polarization=pol,
+            dimension=(0.002, 0.004, 0.003, 0, 90),
+            position=(0, 0.03, 0),
+        ),
+        "ball": magpy.magnet.Sphere(polarization=pol, diameter=0.008).rotate_from_angax(
+            40, "y"
+        ),
+        "tetra": magpy.magnet.Tetrahedron(
+            polarization=pol,
+            vertices=[(0, 0, 0), (0.01, 0, 0), (0, 0.01, 0), (0, 0, 0.01)],
+            position=(0, -0.04, 0),
+        ),
+        "mesh": magpy.magnet.TriangularMesh.from_ConvexHull(
+            polarization=pol, points=np.random.default_rng(0).random((20, 3)) * 0.01
+        ),
+        "part": part,
+    }
+    for label, magnet in magnets.items():
+        if label != "Cylinder_1":
+            magnet.style.label = label
+    model = magpy.Collection(
+        *list(magnets.values())[:3], magpy.Collection(*list(magnets.values())[3:])
+    )
+    with pytest.warns(UserWarning, match="1 of the magnets move"):
+        written = to_step(model, tmp_path / "model.step")
+    solids = _read_step(written)
+    assert sorted(solids) == sorted(magnets)
+    # magpylib's centroid of a triangle mesh is its vertices' mean, not its volume's
+    T = magnets["mesh"].vertices[magnets["mesh"].faces]
+    tets = np.einsum("ij,ij->i", T[:, 0], np.cross(T[:, 1], T[:, 2]))
+    centre_of = {
+        "mesh": tets @ T.sum(axis=1) / 4 / tets.sum() * 1e3,
+        "part": np.array([0, 0, 50.0]),
+    }
+    volume_of = {"part": np.pi * 25 * 8}  # the STEP cylinder, not its triangles
+    for label, magnet in magnets.items():
+        volume, centre = solids[label]
+        expected = centre_of.get(label, np.ravel(magnet.centroid)[-3:] * 1e3)
+        np.testing.assert_allclose(
+            volume, volume_of.get(label, magnet.volume * 1e9), rtol=1e-9
+        )
+        np.testing.assert_allclose(centre, expected, atol=1e-6)
+
+
+def test_to_step_names_skips_and_refuses(tmp_path):
+    """A repeated label is numbered, a closed mesh whose triangles share no
+    vertex is written, and a path that changes the polarization only does not
+    warn. Nothing to write, an open mesh and a missing folder raise, where
+    netgen alone would write no file or a file without the body."""
+    cube = magpy.magnet.Cuboid(polarization=(0, 0, 1), dimension=(0.01, 0.01, 0.01))
+    loop = magpy.current.Circle(current=1, diameter=0.02)
+    dipole = magpy.misc.Dipole(moment=(0, 0, 1))
+    with pytest.warns(UserWarning, match="skipped Circle, Dipole, UniformField"):
+        to_step([cube, loop, dipole, UniformField(B=(0, 0, 0.01))], tmp_path / "a.stp")
+    assert list(_read_step(tmp_path / "a.stp")) == ["Cuboid_1"]
+
+    poles = [cube.copy(position=(x, 0, 0)) for x in (0.02, 0.04, 0.06)]
+    for pole, label in zip(poles, "PPQ", strict=True):
+        pole.style.label = label
+    poles[2].polarization = [(0, 0, 1), (0, 0, 2)]
+    hull = magpy.magnet.TriangularMesh.from_ConvexHull(
+        polarization=(0, 0, 1),
+        points=np.array(np.meshgrid(*[[0, 0.01]] * 3)).reshape(3, -1).T,
+    )
+    corners = hull.vertices[hull.faces].reshape(-1, 3)
+    unshared = magpy.magnet.TriangularMesh(
+        polarization=(0, 0, 1),
+        vertices=corners,
+        faces=np.arange(len(corners)).reshape(-1, 3),
+        check_open="ignore",
+        check_disconnected="ignore",
+        reorient_faces=False,
+    )
+    solids = _read_step(to_step([*poles, unshared], tmp_path / "b.step"))
+    assert sorted(solids) == ["P_1", "P_2", "Q", "TriangularMesh_1"]
+    np.testing.assert_allclose(solids["TriangularMesh_1"][0], 1000, rtol=1e-9)
+
+    with (
+        pytest.warns(UserWarning, match="skipped Circle"),
+        pytest.raises(ValueError, match="No magnet with a volume"),
+    ):
+        to_step(magpy.Collection(loop), tmp_path / "c.step")
+    with pytest.raises(ValueError, match="is open"):
+        to_step([cube, _lid_off()], tmp_path / "d.step")
+    with pytest.raises(FileNotFoundError):
+        to_step(cube, tmp_path / "no folder" / "e.step")

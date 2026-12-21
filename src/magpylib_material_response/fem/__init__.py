@@ -36,6 +36,7 @@ if importlib.util.find_spec("ngsolve") is None:  # pragma: no cover
     )
     raise ImportError(msg)
 
+from magpylib_material_response.fem._geometry import to_step
 from magpylib_material_response.fem._solve import FemSolution, solve_fem
 from magpylib_material_response.fem._step import from_step
 from magpylib_material_response.fem._study import FemStudy, study_fem
@@ -46,4 +47,5 @@ __all__ = [
     "from_step",
     "solve_fem",
     "study_fem",
+    "to_step",
 ]

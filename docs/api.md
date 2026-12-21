@@ -17,6 +17,8 @@ the cells solver come last.
 .. autofunction:: magpylib_material_response.fem.solve_fem
 
 .. autofunction:: magpylib_material_response.fem.from_step
+
+.. autofunction:: magpylib_material_response.fem.to_step
 ```
 
 ## Model inputs
